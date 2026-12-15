@@ -1,0 +1,91 @@
+name: 🏷️ Tag release
+
+# Tags the merge commit of a merged `Release <version>` PR and creates the GitHub Release, so SPM can resolve
+# the version. Published from heliofi/commerce-deposit-swift-internal (Distribution/): don't edit it here.
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+  # Fallback when the automatic run failed: uses the current workflow file, unlike a re-run.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version of an already merged release PR (e.g. 1.2.3 or 1.0.0-beta.1)
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: tag-release-${{ github.event.pull_request.head.ref || inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Tag and release
+    # Release branches are only created by the internal publish workflow; fork PRs never get a write token.
+    if: >-
+      github.event_name == 'workflow_dispatch' || (
+        github.event.pull_request.merged &&
+        startsWith(github.event.pull_request.head.ref, 'release/') &&
+        github.event.pull_request.head.repo.full_name == github.repository
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Tag merge commit and create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref || format('release/{0}', inputs.version) }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          version="${HEAD_REF#release/}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Branch ${HEAD_REF} does not end in a semver version"
+            exit 1
+          fi
+
+          if [[ -z "$MERGE_SHA" ]]; then
+            pr=$(gh api "repos/${GITHUB_REPOSITORY}/pulls?state=closed&base=main&head=${GITHUB_REPOSITORY_OWNER}:${HEAD_REF}" \
+              --jq '[.[] | select(.merged_at != null)][0] // empty')
+            if [[ -z "$pr" ]]; then
+              echo "::error::No merged PR from ${HEAD_REF} into main"
+              exit 1
+            fi
+            MERGE_SHA=$(jq -r .merge_commit_sha <<<"$pr")
+            PR_URL=$(jq -r .html_url <<<"$pr")
+          fi
+
+          if out=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${version}" 2>&1); then
+            echo "::error::Tag ${version} already exists; SPM tags must never be moved or reused"
+            exit 1
+          elif [[ "$out" != *"HTTP 404"* ]]; then
+            echo "::error::Could not check tag ${version}: ${out}"
+            exit 1
+          fi
+
+          flags=()
+          if [[ "$version" == *-* ]]; then
+            flags=(--prerelease)
+          else
+            # A patch for an older line must not become Latest.
+            latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName 2>/dev/null || true)
+            if [[ -n "$latest" && "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -1)" != "$version" ]]; then
+              flags=(--latest=false)
+            fi
+          fi
+
+          notes="Swift Package Manager: \`.package(url: \"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}\", exact: \"${version}\")\`
+
+          Release PR: ${PR_URL}"
+          gh release create "$version" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$MERGE_SHA" \
+            --title "$version" \
+            --notes "$notes" \
+            "${flags[@]}"
+          echo "### Tagged \`${version}\` at \`${MERGE_SHA}\`" >> "$GITHUB_STEP_SUMMARY"
