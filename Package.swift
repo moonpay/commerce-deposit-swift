@@ -10,9 +10,10 @@ let package = Package(
         .iOS(.v17)
     ],
     products: [
+        // SolisUI comes with it: the deposit framework links SolisUI.framework, and its API uses SolisTheme.
         .library(
             name: "MoonPayCommerceDeposit",
-            targets: ["MoonPayCommerceDeposit"]
+            targets: ["MoonPayCommerceDeposit", "SolisUI"]
         ),
         .library(
             name: "MoonPayCommerceWallet",
@@ -23,6 +24,10 @@ let package = Package(
         .binaryTarget(
             name: "MoonPayCommerceDeposit",
             path: "Binaries/MoonPayCommerceDeposit.xcframework.zip"
+        ),
+        .binaryTarget(
+            name: "SolisUI",
+            path: "Binaries/SolisUI.xcframework.zip"
         ),
         .binaryTarget(
             name: "MoonPayCommerceWallet",

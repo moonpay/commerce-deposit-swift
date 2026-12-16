@@ -8,7 +8,7 @@ There are three ways to deposit:
 | Method | What the customer does | Entry point |
 | -- | -- | -- |
 | [**Transfer Manually**](#transfer-manually) | Sends funds from any wallet or exchange to an address you show. | `customer.depositByTransfer(currency:)` |
-| [**Connect Wallet**](#connect-wallet) | Picks a wallet app (Phantom, Solflare, MetaMask, Trust Wallet, Rabby) and approves the deposit there. | `customer.wallets(for:)` → `customer.deposit(currency:amount:from:)` |
+| [**Connect Wallet**](#connect-wallet) | Picks a wallet app (Phantom, Solflare, MetaMask, Trust Wallet, Rabby, OKX Wallet) and approves the deposit there. | `customer.wallets(for:)` → `customer.deposit(currency:amount:from:)` |
 | [**Connect Exchange**](#connect-exchange-coinbase) | Signs in to Coinbase, picks an account, network and amount, and confirms with their Coinbase 2FA code. | `customer.connectExchange(.coinbase)` |
 
 All three run on a **Deposit Customer** that you load once from a token your backend issues.
@@ -225,6 +225,15 @@ func isEnabled(_ id: DepositFlowMethodId) -> Bool {
 Each method has an `order`, an optional `title` and `badge`, and a `disabledReason`. `DepositFlowMethodId` also has
 `.card` and `.bank`, which this SDK doesn't run yet, so don't offer them. Unknown values decode to `.unknown(raw)`.
 
+A method that isn't `enabled` says why in `disabledReason`, so you can hide it or show it greyed out:
+
+| `disabledReason` | Meaning |
+| -- | -- |
+| `.merchantDisabled` | You turned the method off in the MoonPay Commerce dashboard. |
+| `.notConfigured` | The method is on, but your account is missing something it needs. Contact MoonPay Commerce. |
+| `.notSupportedByClient` | Available on web, but not yet in the native SDKs. |
+| `.unknown(raw)` | A newer reason this SDK version doesn't know. Treat it as unavailable. |
+
 ---
 
 ## Transfer Manually
@@ -278,13 +287,14 @@ still missing (`remainingDue.decimalString`). Show it, and keep the address on s
 ### Open in a wallet (EVM)
 
 On EVM chains the SDK can open MetaMask or Trust Wallet with the transfer already filled in: amount, token,
-network and address. Rabby has no such link, so the SDK opens MoonPay Commerce's deposit page in Rabby's browser
-instead, on the currency's network with the currency selected. The customer approves connecting, enters the amount
-(the page doesn't fill it in yet) and approves the transfer. Rabby needs `DepositEnvironment.hostedPageURL` (set
-for `.production`), your Connect Wallet method turned on, and no direct recipients.
+network and address. Rabby and OKX Wallet have no such link, so the SDK opens MoonPay Commerce's deposit page in
+the wallet's browser instead, on the currency's network with the currency selected. The customer approves connecting,
+enters the amount (the page doesn't fill it in yet) and approves the transfer. These two need
+`DepositEnvironment.hostedPageURL` (set for `.production`), your Connect Wallet method turned on, and no direct
+recipients.
 
 ```swift
-let wallets = customer.transferLinkWallets(for: currency)  // e.g. [.metaMask, .trust, .rabby]; empty on non-EVM chains
+let wallets = customer.transferLinkWallets(for: currency)  // e.g. [.metaMask, .trust, .rabby, .okx]; empty on non-EVM chains
 // When the customer taps one, start this task the same way as above:
 let task = customer.depositByTransfer(currency: currency, amount: amount, openingIn: wallet)
 ```
@@ -317,27 +327,31 @@ let task = customer.depositByTransfer(currency: currency, amount: amount, openin
 The customer picks a wallet app and the deposit runs in it. The SDK lists the wallets that can deposit a currency
 and runs each wallet's flow. A wallet added in a later SDK version shows up in your app without code changes.
 
+Show Connect Wallet only when the method is enabled (`isEnabled(.connectWallet)`, see
+[Picking which methods to offer](#picking-which-methods-to-offer)). `customer.wallets(for:)` checks it for Rabby and
+OKX Wallet only, so it can still list Phantom, Solflare, MetaMask and Trust Wallet when the method is off.
+
 ### Quick start
 
 ```swift
 // Once, at launch (see Setup below)
 MoonPayCommerceDepositSDK.configure(appURL: URL(string: "https://example.com")!, urlScheme: "myapp")
 
-// One button per wallet
+// One button per wallet, only when your Connect Wallet method is enabled
 ForEach(customer.wallets(for: currency)) { wallet in
     Button(wallet.name) { task = customer.deposit(currency: currency, amount: amount, from: wallet) }
 }
 ```
 
 Run the task like any other (`.task { await task.run() }`) and show its `status`. `wallet.id` is a stable key
-(`phantom`, `solflare`, `metamask`, `trust`, `rabby`) you can use for your own icons. `customer.wallets(for:)` is empty when
+(`phantom`, `solflare`, `metamask`, `trust`, `rabby`, `okx`) you can use for your own icons. `customer.wallets(for:)` is empty when
 no wallet can deposit the currency. In that case, offer Transfer Manually.
 
 | Wallet | Chains | What the customer does |
 | -- | -- | -- |
 | Phantom, Solflare | Solana | Approves connecting, then approves the transfer, returning to your app each time. |
 | MetaMask, Trust Wallet | EVM networks the wallet supports | Confirms the prefilled transfer, then switches back to your app. See [Open in a wallet](#open-in-a-wallet-evm). |
-| Rabby | EVM networks the deposit page supports | Opens MoonPay Commerce's deposit page in Rabby's browser with the currency selected; approves connecting, enters the amount, approves the transfer, then switches back to your app. The receipt names the currency you started the deposit with. Not offered when your Connect Wallet method is off or you receive wallet deposits directly. |
+| Rabby, OKX Wallet | EVM networks the deposit page supports (for OKX, its main ones: Ethereum, Polygon, Base, Arbitrum, BNB, Avalanche, Optimism) | Opens MoonPay Commerce's deposit page in the wallet's browser with the currency selected; approves connecting, enters the amount, approves the transfer, then switches back to your app. The receipt names the currency you started the deposit with. Not offered when your Connect Wallet method is off or you receive wallet deposits directly. |
 
 Statuses:
 
@@ -347,7 +361,7 @@ Statuses:
   sent. On a chain where you receive deposits directly, the transfer goes to your own address: the deposit completes
   once MoonPay Commerce has submitted it, and it may still fail to land. MoonPay Commerce doesn't watch your address,
   so no deposit webhook comes for these: check they arrived in your own wallet.
-- MetaMask, Trust Wallet, Rabby: `.preparing` → `.awaitingFunds` → `.sweeping` → `.completed`, the same as Transfer
+- MetaMask, Trust Wallet, Rabby, OKX Wallet: `.preparing` → `.awaitingFunds` → `.sweeping` → `.completed`, the same as Transfer
   Manually. These wallets never report back, so give the screen a Close button that calls `task.cancel()`. Funds the
   customer already sent still arrive after that.
 - Any wallet can fail with `.walletNotInstalled`. Offer another wallet or Transfer Manually.
@@ -358,8 +372,8 @@ deposits after approving the connection once. `deposit(currency:amount:from:)` a
 
 ### Setup
 
-Phantom and Solflare send their answers back to your app through a custom URL scheme. MetaMask and Trust Wallet
-don't need this setup.
+Phantom and Solflare send their answers back to your app through a custom URL scheme. MetaMask, Trust Wallet, Rabby
+and OKX Wallet don't need this setup.
 
 **1. Register a URL scheme** in your app's Info.plist (in Xcode: target → Info → URL Types), for example `myapp`:
 
@@ -406,7 +420,7 @@ link. UIKit without scenes: use `application(_:open:options:)` and `launchOption
 
 `wallet.installation` is `.installed`, `.notInstalled` or `.unknown`. iOS only answers for schemes your Info.plist
 lists under `LSApplicationQueriesSchemes`. Add each wallet's `walletScheme` there: `phantom`, `solflare`, `metamask`,
-`trust` and `rabby`, not your own scheme.
+`trust`, `rabby` and `okx`, not your own scheme.
 
 ```xml
 <key>LSApplicationQueriesSchemes</key>
@@ -416,6 +430,7 @@ lists under `LSApplicationQueriesSchemes`. Add each wallet's `walletScheme` ther
     <string>metamask</string>
     <string>trust</string>
     <string>rabby</string>
+    <string>okx</string>
 </array>
 ```
 
@@ -741,7 +756,8 @@ stateDiagram-v2
   connection drops while a code is being checked, the state stays here with `challenge.outcomeUnknown` set, and the
   code can be sent again even after it expires, because Coinbase may already have accepted it.
 - `.depositing(task)`: Coinbase sent the funds. The task's status goes `.submitting` → `.sweeping` → `.completed`.
-  It can't be cancelled, and the SDK runs it itself, so you only need to observe it.
+  It can't be cancelled, and the SDK runs it itself, so you only need to observe it. Once the task has finished,
+  `startOver()` lists the accounts again (with fresh balances) for another deposit.
 - `.failed(error, recovery)`: show the error and one button per recovery option.
 
 Always include a `default` case when you switch on the state, because future versions may add new ones.
@@ -751,11 +767,24 @@ Always include a `default` case when you switch on the state, because future ver
 - `selection.accounts` lists the accounts that can be deposited from first. Show the others disabled
   (`selection.isSelectable(account)` is false), together with their `disabledReason`. When every account says
   `.depositCustomerDisabled`, `selection.customerDisabledReason` is set. Show that message once, above the list.
+  The SDK has no copy for these, so write your own, for example:
+
+  | `disabledReason` | Meaning | Example copy |
+  | -- | -- | -- |
+  | `.depositCustomerDisabled` | Deposits are off for this Deposit Customer, so every account says this. | "Deposits aren't available right now." |
+  | `.noRoute` | Coinbase can't send this asset on any network the deposit accepts. | "This asset can't be deposited." |
+  | `.withdrawalsDisabled` | Coinbase doesn't allow withdrawals from this account. | "Coinbase doesn't allow withdrawals from this account." |
+  | `.belowMinimum` | The whole balance is worth less than the deposit minimum on the account's default network. | "Balance is below the minimum deposit." |
+  | `.unknown(raw)` | A newer reason this SDK version doesn't know. | "Not available for deposits." |
+
+- `account.isDepositable` is false only when MoonPay Commerce said the account can't be deposited from (`quotable ==
+  false`). Unknown counts as depositable, and the backend still checks when the customer withdraws.
 - `account.balanceUsd` is the balance in USD when it's known. The SDK doesn't convert currencies itself, so when it's
   missing, show only the crypto amount.
 - The network starts as the account's default. When `selection.supportedBlockchains` has more than one entry, show a
   picker. Picking another account resets the network.
-- `selection.max` is the most Coinbase can send after its network fee. `exchange.useMax()` fills it in.
+- `selection.max` is the most Coinbase can send after its network fee (the plain balance when Coinbase didn't say).
+  `exchange.useMax()` fills it in.
 - `selection.validation` explains why the amount can't be withdrawn yet: `.empty`, `.invalid`, `.aboveMax` or
   `.belowMinimum`. `.belowMinimum` comes from Coinbase for the chosen network. `validation.message` is ready-to-show
   English copy. `selection.canWithdraw` tells you when to enable the Withdraw button.
@@ -763,11 +792,13 @@ Always include a `default` case when you switch on the state, because future ver
 
 ### Two-factor code
 
-- `challenge.codeType` is `.sms` (7 digits) or `.totp` (6 digits). The customer switches between them with
-  `selectTwoFactorCodeType(_:)`. `challenge.codeLength` follows the type.
+- `challenge.codeType` is `.sms` (7 digits) or `.totp` (6 digits). It starts as `.sms`, so offer a switch for
+  authenticator-app users: `selectTwoFactorCodeType(_:)`. `challenge.codeLength` follows the type.
 - `challenge.sanitizedCode(_:)` keeps only digits, up to the code length.
 - `canSubmit(code:at:)`, `canResend(at:)`, `isExpired(at:)` and `expiryRemainingSecs(at:)` take the current time, so
   drive them from a `TimelineView`.
+- `challenge.resendAvailableAt` is when "Resend" unlocks, for a "Resend in 30 s" countdown. Enable the button with
+  `canResend(at:)`, which also checks the code type (resending is only for SMS), expiry and a resend in flight.
 - `showsAttemptsWarning` and `attemptsRemaining` show how many tries are left. `lastError` is the last wrong-code
   error.
 
@@ -784,7 +815,7 @@ Always include a `default` case when you switch on the state, because future ver
 ### Saved connections and disconnecting
 
 The SDK keeps the Coinbase connection in the Keychain, per Deposit Customer, so a returning customer skips sign-in
-while the connection is still valid. `disconnect()` forgets the connection. It does nothing while Coinbase may be
+while the connection is still valid (about 10 minutes after sign-in). `disconnect()` forgets the connection. It does nothing while Coinbase may be
 sending (a withdrawal, code check or resend in flight, or a deposit under way), so the money can always be followed.
 
 ### After the code is accepted
@@ -869,6 +900,9 @@ Connecting:
 | `.walletDisconnected` | The customer disconnected or switched accounts in the wallet. | No: offer "Connect again" |
 | `.balancesUnavailable` | The wallet's balances couldn't be read. | Yes |
 | `.invalidConfiguration` | Your app's setup is wrong: `configure` wasn't called, `appURL` isn't `https`, or the URL scheme isn't in Info.plist. This is a bug for you to fix, not something the customer can retry. | No |
+| `.noDepositOptions` | `connectWallet(_:)`: nothing this wallet can deposit for this customer. | No |
+| `.chainUnsupported` | `deposit(currency:amount:from:)` with a wallet that `wallets(for:)` didn't list for the currency. Nothing opens. | No |
+| `.cancelled` | The customer came back without answering, or another wallet request replaced this one. | Use `isRetryable` |
 
 Before the customer approves, nothing has left the wallet:
 
@@ -904,15 +938,35 @@ Nothing leaves the exchange until the 2FA code is accepted, so none of these err
 | `.exchangeWithdrawalPending` | Another withdrawal is still waiting for its code. | Yes, in about 2 minutes |
 | `.exchangeUnsupportedRoute` | This network can't be used for this deposit. | No: choose another network |
 | `.exchangeInsufficientFunds(maxSendable:)` | The balance doesn't cover the amount plus the network fee. `maxSendable` is the most that can be sent. | No: offer the maximum |
-| `.exchangeRejected(_:)` | The exchange refused for another reason, for example `.accountRestricted`, `.idVerificationRequired` or `.belowMinimum`. | Only for `.unavailable` and `.rateLimited` |
+| `.chainUnsupported` | The chosen network has no matching deposit currency. | No: choose another network |
+| `.exchangeRejected(_:)` | The exchange refused for another reason. The associated `ConnectExchangeErrorCode` says which (see below). | Only for `.unavailable` and `.rateLimited` |
 | `.invalidConfiguration` | The Deposit Customer has no enabled Connect Exchange method. | No |
 
 With `ExchangeDeposit` you rarely switch on these yourself, because `.failed(error, recovery:)` already lists the
 actions to offer.
 
+`.exchangeRejected` carries one of these `ConnectExchangeErrorCode` values. `localizedDescription` has the backend's
+explanation when one is available, so you only need the codes for your own copy or analytics:
+
+| Code | Meaning |
+| -- | -- |
+| `.accountRestricted` | Coinbase has restricted the customer's account. |
+| `.idVerificationRequired` | The customer has to finish identity verification on Coinbase first. |
+| `.travelRule` | Coinbase needs travel-rule information about the recipient for this withdrawal. |
+| `.unsupportedAccountType` | This kind of Coinbase account can't withdraw. |
+| `.assetDisabled` | Coinbase has disabled withdrawals of this asset. |
+| `.belowMinimum` | Below Coinbase's minimum on this network. When `withdraw()` is refused for this, the SDK goes back to `.selecting` with `selection.validation == .belowMinimum` instead of failing. During the 2FA step it fails with `.startOver`. |
+| `.invalidNetwork`, `.invalidAddress` | Coinbase rejected the network or the deposit address. Point the customer to support. |
+| `.rateLimited`, `.unavailable` | Coinbase is busy or down. Retryable. |
+| `.rejected` | Coinbase refused without a more specific reason. |
+| `.unknown(raw)` | A newer code this SDK version doesn't know. `rawValue` keeps the backend's code. |
+
+The session, 2FA, pending-withdrawal, route and funds codes never reach `.exchangeRejected`: they become the
+dedicated kinds in the table above.
+
 After the 2FA code is accepted, the funds have left the exchange. From there the deposit ends the same way as a
 wallet deposit after approval: `.sweepLowBalance`, `.sweepFailed`, `.sweepTimedOut` (not processed within 5
-minutes), or `.transferUnconfirmed` (the deposit couldn't be followed to the end, so ask the customer to check their
+minutes, 30 on Bitcoin), or `.transferUnconfirmed` (the deposit couldn't be followed to the end, so ask the customer to check their
 Coinbase activity). In all of these cases the funds left the exchange.
 
 ### Any step
@@ -938,7 +992,7 @@ Enums that mirror backend values are open: unknown values decode to `.unknown(St
 | `DepositSession(token:client:)` | `@Observable` loader for one token. `phase`: `.idle` / `.loading` / `.ready(DepositCustomer)` / `.failed(DepositError)`. Also `customer`, `isRefreshing`, `refreshError`. |
 | `session.load()` / `session.refresh()` | Load once (never throws) / reload while keeping the current data. |
 | `DepositClient(environment:)` | One-off loading: `try await client.depositCustomer(token:)`. Defaults to `.production`. |
-| `DepositEnvironment(baseURL:)`, `.production` | API root (`https://api.hel.io/v1` in production). |
+| `DepositEnvironment(baseURL:hostedPageURL:)`, `.production` | API root (`https://api.hel.io/v1` in production) and the hosted deposit page Rabby and OKX Wallet open (set automatically for production; without it they aren't offered). |
 
 ### `DepositCustomer`
 
@@ -952,7 +1006,7 @@ Enums that mirror backend values are open: unknown values decode to `.unknown(St
 | `minimumDepositUSD(on:)` | Minimum deposit in USD on a network (`MinimalUnitAmount?`). |
 | `flow.urls.support` | Your support URL, when set. |
 | `depositByTransfer(currency:)` | Transfer Manually task. |
-| `transferLinkWallets(for:)`, `depositByTransfer(currency:amount:openingIn:)` | Transfer prefilled in MetaMask / Trust Wallet, or Rabby via the hosted deposit page. |
+| `transferLinkWallets(for:)`, `depositByTransfer(currency:amount:openingIn:)` | Transfer prefilled in MetaMask / Trust Wallet, or Rabby / OKX Wallet via the hosted deposit page. |
 | `wallets(for:)`, `deposit(currency:amount:from:)` | Connect Wallet: list wallets, then run a deposit through one. |
 | `connectWallet(_:)` | Connect Phantom / Solflare yourself and get a `ConnectedWallet`. |
 | `connectExchange(_:signIn:presentationAnchor:)` | Connect Exchange: returns an `ExchangeDeposit`. |
@@ -976,7 +1030,7 @@ Enums that mirror backend values are open: unknown values decode to `.unknown(St
 | `MoonPayCommerceDepositSDK.handle(_:) -> Bool` | Pass every incoming URL. Returns `false` when the URL isn't a wallet reply. |
 | `MoonPayCommerceDepositSDK.sdkVersion` | The SDK version. |
 | `DepositWallet` | `id`, `name`, `walletScheme`, `installation` (`.installed` / `.notInstalled` / `.unknown`). |
-| `TransferLinkWallet` | `.metaMask`, `.trust`, `name`. |
+| `TransferLinkWallet` | `.metaMask`, `.trust`, `.rabby`, `.okx`, `name`. |
 | `WalletProvider` | `.phantom(appURL:urlScheme:)`, `.solflare(appURL:urlScheme:)`, `name`. |
 | `ConnectedWallet` | `address`, `blockchain`, `currencies`, `balances() async throws -> [WalletBalance]`, `deposit(currency:amount:)`. |
 | `WalletBalance` | `currency`, `balance`, `maxDepositable`. |
@@ -990,8 +1044,12 @@ Enums that mirror backend values are open: unknown values decode to `.unknown(St
 | `ExchangeDeposit` | `@Observable`. `state: ExchangeDepositState`. Actions: `connect()`, `disconnect()`, `selectAccount(id:)`, `selectBlockchain(_:)`, `setAmount(_:)`, `useMax()`, `withdraw()`, `selectTwoFactorCodeType(_:)`, `submitTwoFactor(code:)`, `resendTwoFactor()`, `startOver()`, `recover(_:)`. |
 | `ExchangeDepositState` | `.idle`, `.authenticating`, `.loadingAccounts`, `.selecting(ExchangeSelection)`, `.withdrawing`, `.verifyingTwoFactor(ExchangeTwoFactorChallenge)`, `.depositing(DepositTask)`, `.failed(DepositError, recovery: [ExchangeRecovery])`. |
 | `ExchangeSelection` | `accounts`, `selectedAccount`, `supportedBlockchains`, `selectedBlockchain`, `amount`, `max`, `validation`, `customerDisabledReason`, `canWithdraw`, `isSelectable(_:)`. |
-| `CoinbaseAccount` | `id`, `name`, `currency`, `balance`, `balanceUsd`, `maxSendable`, `estimatedNetworkFee`, `supportedBlockchains`, `targetBlockchain`, `disabledReason`, `isDepositable`. |
-| `ExchangeTwoFactorChallenge` | `codeType`, `codeLength`, `attemptsRemaining`, `showsAttemptsWarning`, `expiresAt`, `outcomeUnknown`, `lastError`, `isSubmitting`, `isResending`, `sanitizedCode(_:)`, `canSubmit(code:at:)`, `canResend(at:)`, `isExpired(at:)`, `expiryRemainingSecs(at:)`. |
+| `CoinbaseAccount` | `id`, `name`, `currency`, `balance`, `balanceUsd`, `type`, `maxSendable`, `estimatedNetworkFee`, `supportedBlockchains`, `targetBlockchain`, `targetCurrencyId`, `decimals`, `balanceMinimalUnit`, `quotable`, `disabledReason`, `isDepositable`. Routing fields are nil (`supportedBlockchains` empty) when the backend didn't send them. |
+| `TwoFactorCodeType` | `.sms` (7 digits, can be resent) or `.totp` (6 digits, authenticator app). |
+| `CoinbaseAccountDisabledReason` | `.depositCustomerDisabled`, `.noRoute`, `.withdrawalsDisabled`, `.belowMinimum`, `.unknown(String)`. |
+| `ExchangeAmountValidation` | `.empty`, `.invalid`, `.aboveMax`, `.belowMinimum`; `message` is English copy (nil for `.empty`). |
+| `ExchangeTwoFactorChallenge` | `withdrawalId`, `codeType`, `codeLength`, `attemptsRemaining`, `showsAttemptsWarning`, `expiresAt`, `outcomeUnknown`, `lastError`, `isSubmitting`, `isResending`, `resendAvailableAt`, `sanitizedCode(_:)`, `canSubmit(code:at:)`, `canResend(at:)`, `isExpired(at:)`, `expiryRemainingSecs(at:)`. |
+| `ConnectExchangeErrorCode` | Payload of `DepositError.Kind.exchangeRejected`. Open enum with `rawValue` (the backend's code). |
 | `ExchangeRecovery` | `.reconnect`, `.retry`, `.startOver`, `.chooseAnotherNetwork`, `.useMax`. |
 
 ### Models
@@ -1022,8 +1080,8 @@ generating integration code.
 7. **Honor `fundsMayHaveMoved`.** When it's true, don't offer another deposit.
 8. **Connect Wallet setup:** a URL type in Info.plist, `configure(appURL:urlScheme:)` at launch, `handle(_:)` in
    `onOpenURL`, and optionally `LSApplicationQueriesSchemes` for `installation`.
-9. **Gate methods on `customer.methods`.** Offer Connect Exchange only when `.connectExchange` is enabled, and offer
-   wallets only from `customer.wallets(for:)`.
+9. **Gate methods on `customer.methods`.** Offer Connect Exchange only when `.connectExchange` is enabled, and Connect
+   Wallet only when `.connectWallet` is enabled, with wallets only from `customer.wallets(for:)`.
 10. **Everything runs on the main actor.** `DepositSession`, `ExchangeDeposit` and the deposit calls are
     `@MainActor`.
 
@@ -1033,7 +1091,8 @@ There's no test network. The SDK works with real funds on production, so test wi
 environment, also with real funds, is available on request from commerce@moonpay.com. To point the SDK at it:
 
 ```swift
-let client = DepositClient(environment: DepositEnvironment(baseURL: stagingBaseURL))
+// hostedPageURL: staging's deposit page, needed for Rabby and OKX Wallet (they're hidden without it)
+let client = DepositClient(environment: DepositEnvironment(baseURL: stagingBaseURL, hostedPageURL: stagingPageURL))
 let session = DepositSession(token: token, client: client)
 ```
 
